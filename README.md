@@ -1,150 +1,145 @@
-# Design Note
+# Entain Batch ML Pipeline System Design
 
-## Assumptions that drive the design
+## Overview
 
-- The assumed application is **daily customer scoring for campaign activation and business reporting**.
-- The first 20 bets are treated as an **early-behaviour window** that is informative enough to support useful prediction.
-- A prediction target exists **after** that early window, for example:
-  - retained in the next 30 days
-  - high-value customer in the next period
-  - likely responder to a campaign
-- Because the target happens **after** the first 20 bets, customers used for training must be **old enough for the outcome to already be known**.
-- Customers scored in production are **newly eligible customers** whose future outcome is still unknown.
-- This assumption drives the **cohort split** and keeps training and scoring disjoint.
+This repository contains a system-design note and architecture diagram for a daily batch machine learning pipeline. The proposed pipeline scores betting customers after an early behaviour window, such as the first 20 bets, so the scores can be used for campaign activation and business reporting.
 
-## Why batch scoring was chosen
+The repository is a documentation artifact rather than an implementation. It does not contain application source code, model training code, infrastructure code, or deployment configuration.
 
-The key design choice is not batch training, because training is usually batch anyway. The real choice is the **inference mode**.
+## Key Ideas
 
-I assumed **daily batch inference** because the most plausible downstream applications for this feature set are:
+- Daily batch inference for customer scoring where immediate real-time decisions are not required.
+- Validation as a hard gate before feature generation.
+- Explicit invalid-record handling instead of silently dropping bad input rows.
+- A shared, versioned customer feature layer used by both training and scoring.
+- Cohort separation between matured labelled customers for training and newly eligible customers for scoring.
+- Model artifact versioning, rerun support, backfill considerations, and operational monitoring.
+- Drift monitoring to compare production feature and score behaviour against a training reference.
 
-- **campaign activation**: once-a-day targeting, suppression, or prioritization
-- **BI / reporting**: daily score distributions, segment counts, and business tracking
+## Technical Approach
 
-These use cases do not need instant decisions. They need a reliable daily scored population. That makes batch inference simpler, cheaper, easier to validate, and easier to rerun.
+The design assumes raw betting events arrive from operational source systems and are landed into a raw data area. A daily scheduler triggers validation, which separates trusted records from invalid records that need review or correction. Validated betting data is transformed into customer-level features based on the early behaviour window.
 
-If the application instead required **continuous updates as events arrive**, for example:
-- continuously refreshed campaign eligibility
-- near-real-time risk monitoring
-- live operational dashboards with current-state features
+Training and scoring both read from the same versioned feature layer:
 
-then a **streaming design** would make more sense, because the value would come from processing new events continuously rather than waiting for the next daily batch.
+- Training uses older customer cohorts where the future outcome is already known.
+- Scoring uses newly eligible customers whose future outcome is not yet known.
 
----
+This cohort split is the main mechanism used to avoid leakage between model development and production scoring. Model training uses time-based evaluation, stores approved artifacts in a model registry, and feeds an approved model into the daily batch scoring path. The scored outputs are intended for downstream CRM, campaign activation, BI, analytics, and reporting use cases.
 
-## Component summary
+## Repository Structure
+
+```text
+.
+├── README.md
+├── design_note.md
+├── design_note.pdf
+├── entain-batch-ml-pipeline.drawio
+└── entain-batch-ml-pipeline.drawio.png
+```
+
+| Path | Purpose |
+|---|---|
+| `README.md` | Repository overview and navigation. |
+| `design_note.md` | Main written design note with assumptions, component responsibilities, trade-offs, and monitoring considerations. |
+| `design_note.pdf` | PDF export of the design note. |
+| `entain-batch-ml-pipeline.drawio` | Editable Draw.io architecture diagram. |
+| `entain-batch-ml-pipeline.drawio.png` | PNG export of the architecture diagram. |
+
+## Architecture Diagram
+
+The editable source diagram is stored in `entain-batch-ml-pipeline.drawio`, with a PNG export in `entain-batch-ml-pipeline.drawio.png`.
+
+The diagram includes the following major areas:
+
+- Betting source systems and raw data landing.
+- Daily batch scheduler.
+- Validation, invalid-record review, correction, and rerun flow.
+- Validated bets and feature generation.
+- Versioned customer features.
+- Cohort split for training and scoring.
+- Model training, model registry, and batch scoring.
+- Scored customer outputs for CRM activation and BI/reporting.
+- Schema contract, logging, monitoring, and drift monitoring.
+
+## Component Summary
 
 | Component | Responsibility | Input | Output |
 |---|---|---|---|
-| Betting source systems | Produce operational betting events | Betting activity | Raw bet records |
-| Raw betting data landing area | Store raw untrusted historical betting data | Raw bet records | Raw historical betting data available for batch reads |
-| Daily batch scheduler | Trigger the daily workflow and reruns | Scheduled run or rerun request | Validation and downstream batch jobs |
-| Validation job | Enforce business rules and data checks | Raw batch read from landing data | Validated bets, invalid rows, validation report |
-| Invalid / review | Keep bad rows explicit for investigation | Invalid rows | Reviewable invalid dataset |
-| Correction / rerun | Feed corrected data back into the workflow | Reviewed / corrected issues | Rerun request |
-| Validated bets | Curated trusted data layer | Valid rows | Trusted input to feature generation |
-| Feature generation | Build customer-level features from the first 20 bets | Validated bets | Customer feature snapshot |
-| Versioned customer features | Stable governed feature layer for downstream use | Feature snapshot | Versioned feature dataset |
-| Cohort split | Separate training rows from scoring rows | Versioned customer features | Matured training cohort, newly eligible scoring cohort |
-| Training set (matured labels) | Training cohort with known outcomes | Older feature rows with known target | Training dataset |
-| Model training | Train and evaluate the model on historical cohorts | Training dataset | Approved model, evaluation metrics |
-| Model registry | Store approved model artifact/version | Approved model | Loadable production model |
-| Newly eligible customers | Select rows ready for inference now | Cohort split output | Scoring dataset |
-| Batch scoring | Score daily eligible customers | Approved model + scoring dataset | Predictions |
-| Scored customers | Persist production predictions | Predictions | Activation/reporting dataset |
-| CRM / campaign activation | Use scores for campaign decisions | Scored customers | Daily targeting / suppression / prioritization |
-| BI / analytics / reporting | Use scores for analysis and dashboards | Scored customers | Reporting views |
-| Schema contract | Govern validation and feature definitions | Rules / schema definitions | Controlled inputs and outputs |
-| Logging / monitoring | Collect reports, metrics, and alerts | Pipeline events | Operational visibility |
-| Drift monitoring | Compare production feature/score behaviour against training reference | Training reference + production outputs | Retraining signal / alerts |
+| Betting source systems | Produce operational betting events. | Betting activity. | Raw bet records. |
+| Raw betting data landing area | Store raw untrusted historical betting data. | Raw bet records. | Raw historical betting data available for batch reads. |
+| Daily batch scheduler | Trigger the daily workflow and reruns. | Scheduled run or rerun request. | Validation and downstream batch jobs. |
+| Validation job | Enforce business rules and data checks. | Raw batch read from landing data. | Validated bets, invalid rows, validation report. |
+| Invalid / review | Keep bad rows explicit for investigation. | Invalid rows. | Reviewable invalid dataset. |
+| Correction / rerun | Feed corrected data back into the workflow. | Reviewed or corrected issues. | Rerun request. |
+| Validated bets | Provide a curated trusted data layer. | Valid rows. | Trusted input to feature generation. |
+| Feature generation | Build customer-level features from the first 20 bets. | Validated bets. | Customer feature snapshot. |
+| Versioned customer features | Provide a stable governed feature layer. | Feature snapshot. | Versioned feature dataset. |
+| Cohort split | Separate training rows from scoring rows. | Versioned customer features. | Matured training cohort and newly eligible scoring cohort. |
+| Training set | Hold labelled training data. | Older feature rows with known target. | Training dataset. |
+| Model training | Train and evaluate the model on historical cohorts. | Training dataset. | Approved model and evaluation metrics. |
+| Model registry | Store approved model artifacts and versions. | Approved model. | Loadable production model. |
+| Batch scoring | Score daily eligible customers. | Approved model and scoring dataset. | Predictions. |
+| Scored customers | Persist production predictions. | Predictions. | Activation and reporting dataset. |
+| Drift monitoring | Compare production behaviour against the training reference. | Training reference and production outputs. | Retraining signal or alerts. |
 
----
+## Tech Stack
 
-## Core design choices
+This repository does not define an executable software stack. Based on the files present, the project uses:
 
-### Validation before feature generation
-Raw data is treated as untrusted. Validation is a hard gate before feature generation so downstream consumers only read trusted rows.
+- Markdown for the design note and README.
+- Draw.io for the architecture diagram.
+- PDF and PNG exports for shareable documentation outputs.
 
-### Explicit invalid-record path
-Invalid rows are not dropped silently. They are isolated into a review path and can be corrected and rerun. In practice, the invalid output can include useful debugging fields such as failed rule category and expected values for rule-based checks.
+No `package.json`, `pubspec.yaml`, `requirements.txt`, `pyproject.toml`, Dockerfile, or similar runtime manifest is present.
 
-### Shared feature layer
-Training and scoring both read from the same versioned feature layer. This keeps feature definitions consistent across model development and production use.
+## Techniques Covered
 
-### Cohort split
-The cohort split is the key block in the design.
+- Batch machine learning inference.
+- Data validation and quarantine of invalid records.
+- Feature engineering from early customer behaviour.
+- Feature and model versioning.
+- Time-based model evaluation.
+- Cohort-based train/score separation.
+- Idempotent reruns and controlled backfills.
+- Operational monitoring and drift monitoring.
+- System design trade-off analysis.
 
-- **Training rows** are older customers whose outcome is already known.
-- **Scoring rows** are newly eligible customers whose outcome is not known yet.
+## Getting Started
 
-This matters because if the same active rows were used for both training and scoring, model metrics would become overoptimistic and the production setup would leak future information into development.
+There is no installation step required to read the project documentation.
 
-### Versioning
-The feature layer and model artifacts are versioned so reruns, backfills, retraining, and scored outputs are traceable.
+To review the design:
 
-### Time-based evaluation
-Model training includes a **time-dependent split**:
-- older periods for training
-- later periods for evaluation
+1. Open `README.md` for the repository overview.
+2. Read `design_note.md` for the full written design.
+3. Open `entain-batch-ml-pipeline.drawio.png` for a quick visual reference.
+4. Open `entain-batch-ml-pipeline.drawio` in Draw.io or diagrams.net if you need to edit the architecture diagram.
+5. Use `design_note.pdf` when a PDF version is more convenient for sharing.
 
-This is important because the problem is time ordered. Evaluation on later data is a more realistic estimate of production behaviour, and those evaluation metrics are part of the logged training metrics.
+## Configuration
 
----
+No environment variables, API keys, secrets, or external service configuration are documented in this repository.
 
-## How training and scoring stay disjoint
+## Usage
 
-The assumed application predicts a **future customer outcome from early behaviour**. Because of that:
+This repository is intended to be used as a design reference. It can support discussion around how to structure a batch ML scoring pipeline, including validation, feature generation, training, scoring, monitoring, and rerun responsibilities.
 
-- training needs customers for whom the later outcome is already observed
-- scoring needs customers who have reached the first-20-bet feature window but whose later outcome is still unknown
+It is not directly runnable. There are no commands for starting an application, training a model, executing a pipeline, or deploying infrastructure in the current repository.
 
-So the separation is not based on different feature logic. It is based on **different customer cohorts at different points in time**.
+## Limitations
 
-That is why the cohort split exists in the architecture.
+- The repository is a design prototype / documentation exercise, not a working pipeline.
+- No source code, tests, CI configuration, deployment manifests, datasets, schemas, or model artifacts are included.
+- The prediction target is intentionally described as an assumption, with examples such as retention, high-value customer status, or campaign response.
+- Concrete technology choices for orchestration, storage, model training, model registry, monitoring, and deployment are not specified in code.
+- Security, access control, data retention, privacy controls, and compliance processes are discussed only at a high system-design level.
 
----
+## Future Improvements
 
-## Reruns, idempotency, and backfills
-
-- Reruns happen when invalid rows are corrected or an affected batch must be rebuilt.
-- Idempotency depends on tracking:
-  - run ID
-  - batch date / input snapshot
-  - feature version
-  - model version
-- Reproducibility in training also depends on storing:
-  - random seed
-  - training configuration
-  - hyperparameters
-- Backfills are used when historical outputs must be regenerated in a controlled way.
-
----
-
-## What is monitored in production
-
-| Area | What is monitored | Why it matters |
-|---|---|---|
-| Data quality | batch arrival, freshness, valid vs invalid row counts, invalid counts by rule | Detect broken inputs early |
-| Feature pipeline | feature row counts, feature freshness, cohort counts | Confirm the daily pipeline produced usable data |
-| Training | train/evaluation metrics, dataset size, model version, seed, hyperparameters | Detect overfitting and keep training reproducible |
-| Scoring | number of scored customers, scoring failures, daily score distribution | Confirm scoring completed and outputs look reasonable |
-| Drift | feature distribution shift between training reference and current production scoring data | Detect when the model may no longer generalize well |
-| Alerting | missing batch, spike in invalid rows, unexpected drop in eligible customers, strong drift, repeated retraining without improvement | Escalate operational or model issues quickly |
-
----
-
-## Assumptions and system-design trade-offs
-
-### Assumptions
-- The main business use is **daily activation and reporting**, so daily batch inference is sufficient.
-- The first 20 bets contain enough signal for useful early-customer prediction.
-- Training rows already contain the target once enough time has passed.
-- Invalid records can be reviewed and, when useful, corrected and rerun.
-- Retraining can improve model quality after meaningful drift.
-- Historical scores are not automatically recomputed after every new model unless a separate rescoring policy is added.
-
-### Trade-offs
-- **Batch inference vs streaming**: batch is simpler and more reproducible; streaming would provide fresher outputs but with more operational complexity.
-- **Single governed feature layer vs separate training/scoring feature paths**: one shared layer improves consistency; separate paths could be more specialized but would increase the risk of feature mismatch.
-- **Explicit invalid-data review vs direct dropping**: quarantine improves trust and debuggability; it adds operational steps.
-- **Versioned outputs vs overwrite-only outputs**: versioning improves auditability and backfills; it increases storage and metadata management.
+- Add concrete schema examples for raw bets, validated bets, feature snapshots, and scored customer outputs.
+- Define validation rules and failure categories in a machine-readable contract.
+- Specify candidate orchestration, storage, training, registry, and monitoring technologies.
+- Add a small synthetic example showing the first-20-bet feature window and train/score cohort split.
+- Include sequence diagrams for normal daily runs, reruns after correction, and historical backfills.
+- Add implementation scaffolding only if the repository moves beyond documentation into a working prototype.
